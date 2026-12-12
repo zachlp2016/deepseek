@@ -37,5 +37,17 @@ printf 'state in %s\n' "$DSH_HOME"
 cd "$repo"
 "$pnpm" install --offline --frozen-lockfile \
   --store-dir "$bundle/store" --cache-dir "$bundle/cache"
-"$pnpm" run build
+# The build stages a native Swift step (computer-use animator) that needs
+# SwiftPM caches outside this folder. Under a restricted file sandbox that
+# fails after the CLI and Web artifacts are already written, so continue only
+# when those artifacts exist; otherwise the failure is real.
+if ! "$pnpm" run build; then
+  if [ -f "$repo/apps/cli/lib/bin.js" ] && [ -d "$repo/apps/web/dist" ]; then
+    printf 'build exited non-zero, but apps/cli/lib and apps/web/dist are present; continuing\n' >&2
+    printf 'review the build output above before trusting this install\n' >&2
+  else
+    printf 'build failed before producing runnable artifacts\n' >&2
+    exit 1
+  fi
+fi
 exec "$pnpm" dsh web "$@"
