@@ -1,0 +1,27 @@
+# Route model requests away from api.deepseek.com.
+#
+#   pnpm dsh web --patch ./recovery/providers.example.yml
+#
+# Keep exactly one route per provider name; a name already registered by another
+# mounted adapter fails plugin loading. Verify with the Models page after start.
+# apiKeyEnv names an environment variable resolved per request: export it first.
+
+- insert:
+    - id: llm-pi-ai-recovery
+      name: '@deepseek-ai/dsh-llm-pi-ai'
+      config:
+        providers:
+          recovery-gateway:
+            displayName: Recovery Gateway
+            apiKeyEnv: RECOVERY_GATEWAY_API_KEY
+            api: openai-completions
+            baseURL: https://gateway.example/v1
+            compat:
+              thinkingFormat: deepseek
+            models:
+              - id: replacement-model
+                name: Replacement Model
+                contextWindow: 131072
+                reasoningEfforts:
+                  off:
+                  high: high
