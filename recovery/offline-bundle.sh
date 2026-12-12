@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build a self-contained offline bundle: a pnpm store holding every dependency in
-# the committed lockfile, plus the pinned Node and pnpm for this platform.
+# the committed lockfile, the registry metadata the lockfile supply-chain policy
+# check reads, and the pinned Node and pnpm for this platform.
 #
 #   ./recovery/offline-bundle.sh ~/dsh-offline
 #
@@ -57,6 +58,14 @@ cd "$repo"
 PATH="$out/toolchain/node/bin:$PATH" \
   "$out/toolchain/pnpm/pnpm" fetch --store-dir "$out/store"
 
+# A plain fetch carries tarballs only. The lockfile supply-chain policy check
+# also reads publish-time metadata, so a real install warms the metadata cache
+# the offline restore depends on. This step needs network access.
+printf 'warming registry metadata cache\n'
+PATH="$out/toolchain/node/bin:$PATH" \
+  "$out/toolchain/pnpm/pnpm" install --frozen-lockfile \
+  --store-dir "$out/store" --cache-dir "$out/cache"
+
 cd "$out"
 if command -v sha256sum >/dev/null 2>&1; then
   sha256sum toolchain/*.tar.gz > SHA256SUMS
@@ -65,4 +74,4 @@ else
 fi
 
 printf 'bundle ready: %s\n' "$out"
-du -sh "$out/store" "$out/toolchain"
+du -sh "$out/store" "$out/cache" "$out/toolchain"

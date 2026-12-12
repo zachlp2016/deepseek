@@ -4,7 +4,8 @@
 #
 #   ./recovery/restore-offline.sh --patch ./recovery/providers.example.yml
 #
-# Set DSH_RECOVERY_BUNDLE to use a bundle outside ../offline.
+# Set DSH_RECOVERY_BUNDLE to use a bundle outside ../offline. Harness state
+# (profiles, storages, sessions) defaults to ../state beside the bundle.
 set -euo pipefail
 
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -23,11 +24,18 @@ fi
 
 export PATH="$bundle/toolchain/node/bin:$PATH"
 pnpm="$bundle/toolchain/pnpm/pnpm"
-export DSH_RECOVERY_STORE="$bundle/store"
+
+# Keep profiles and sessions beside the checkout instead of ~/.dsh, so the
+# folder stays self-contained and a restricted sandbox need not reach $HOME.
+export DSH_HOME="${DSH_HOME:-$repo/../state}"
+export DSH_TELEMETRY_DISABLED="${DSH_TELEMETRY_DISABLED:-1}"
+mkdir -p "$DSH_HOME"
 
 printf 'node %s, pnpm %s\n' "$(node --version)" "$("$pnpm" --version)"
+printf 'state in %s\n' "$DSH_HOME"
 
 cd "$repo"
-"$pnpm" install --offline --frozen-lockfile --store-dir "$DSH_RECOVERY_STORE"
+"$pnpm" install --offline --frozen-lockfile \
+  --store-dir "$bundle/store" --cache-dir "$bundle/cache"
 "$pnpm" run build
 exec "$pnpm" dsh web "$@"
