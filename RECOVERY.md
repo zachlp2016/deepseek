@@ -25,7 +25,7 @@ Nothing here changes upstream code. The additions are this file and `recovery/`,
 ./recovery/restore-offline.sh
 ```
 
-The script resolves the bundle to `../offline` by default, installs strictly from the store with `--offline --frozen-lockfile`, builds, then starts the Web UI on http://127.0.0.1:3080. It sets `DSH_HOME` to `../state` so profiles and sessions stay beside the checkout instead of in `~/.dsh`, and sets `DSH_TELEMETRY_DISABLED=1`. Both are respected when already set in the environment. Arguments pass through to `dsh web`, for example `--patch ./recovery/providers.example.yml`. Set `DSH_RECOVERY_BUNDLE` to point at a bundle elsewhere.
+The script resolves the bundle to `../offline` by default, installs strictly from the store with `--offline --frozen-lockfile`, builds, then starts the Web UI on http://127.0.0.1:3080. It sets `DSH_HOME` to `../state` so profiles and sessions stay beside the checkout instead of in `~/.dsh`, and sets `DSH_TELEMETRY_DISABLED=1`. An inherited `DSH_HOME` is ignored on purpose, because a session that already points at `~/.dsh` would reintroduce the dependency this bundle removes; use `DSH_RECOVERY_STATE` to choose another state directory. Arguments pass through to `dsh web`, for example `--patch ./recovery/providers.example.yml`. Set `DSH_RECOVERY_BUNDLE` to point at a bundle elsewhere.
 
 `store` alone is not sufficient. pnpm 11 verifies the lockfile against supply-chain policies, which reads publish-time metadata from its cache directory; with only tarballs present that check fails with `ERR_PNPM_NO_OFFLINE_META` before any linking happens. `cache/` holds the metadata `pnpm install` needs offline, and both scripts pass `--cache-dir` for that reason.
 

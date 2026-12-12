@@ -27,7 +27,9 @@ pnpm="$bundle/toolchain/pnpm/pnpm"
 
 # Keep profiles and sessions beside the checkout instead of ~/.dsh, so the
 # folder stays self-contained and a restricted sandbox need not reach $HOME.
-export DSH_HOME="${DSH_HOME:-$repo/../state}"
+# An inherited DSH_HOME is deliberately ignored: a session that already points
+# at ~/.dsh would otherwise reintroduce the dependency this bundle removes.
+export DSH_HOME="${DSH_RECOVERY_STATE:-$repo/../state}"
 export DSH_TELEMETRY_DISABLED="${DSH_TELEMETRY_DISABLED:-1}"
 mkdir -p "$DSH_HOME"
 
