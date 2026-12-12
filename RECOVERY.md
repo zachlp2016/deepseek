@@ -1,22 +1,22 @@
 # Offline recovery
 
-This branch makes DeepSeek Harness rebuildable without any DeepSeek-operated service, from one folder on disk. It exists because the source mirror alone is not installable offline: a fresh `pnpm install` pulls 1,865 packages from `registry.npmjs.org` (plus `cdn.sheetjs.com` and one GitHub tarball), and needs a Node runtime and a pnpm binary that git does not carry.
-
-Nothing here changes upstream code. The additions are this file and `recovery/`, so `git diff master..recovery/offline` stays reviewable and the branch merges or fast-forwards without conflict.
+This branch carries everything needed to rebuild and run DeepSeek Harness without any DeepSeek-operated service and without a package registry. The source mirror alone is not installable offline: a fresh `pnpm install` pulls 1,865 packages from `registry.npmjs.org` (plus `cdn.sheetjs.com` and one GitHub tarball) and needs a Node runtime and a pnpm binary that git does not carry. The bundle in `recovery/bundle/` supplies all of it.
 
 ## Layout
 
 ```
-<folder>/
-├── deepseek/                  # this repository, branch recovery/offline
-├── offline/                   # generated bundle, not tracked (2.8 GB here)
-│   ├── store/                 # pnpm store holding every locked dependency
-│   ├── cache/                 # pnpm registry metadata, read by the lockfile policy check
-│   ├── toolchain/
-│   │   ├── node/              # Node 24.24.0, satisfies ^24.22.3
-│   │   └── pnpm/              # pnpm 11.28.5 standalone, matches packageManager
-│   └── SHA256SUMS
-└── state/                     # DSH_HOME: profiles, storages, sessions
+deepseek/                      # this repository, branch recovery/offline
+├── recovery/
+│   ├── bundle/                # committed bundle, 580 MB
+│   │   ├── tree.tar.gz.part-* # installed node_modules, six 90 MiB parts
+│   │   ├── node-v24.24.0-darwin-arm64.tar.gz
+│   │   ├── pnpm-darwin-arm64.tar.gz
+│   │   └── SHA256SUMS
+│   ├── restore-offline.sh
+│   ├── offline-bundle.sh      # rebuild the bundle on a networked machine
+│   ├── providers.example.yml
+│   └── .toolchain/            # unpacked at restore, gitignored
+└── state/                     # DSH_HOME beside the checkout at restore
 ```
 
 ## Restore
@@ -25,32 +25,35 @@ Nothing here changes upstream code. The additions are this file and `recovery/`,
 ./recovery/restore-offline.sh
 ```
 
-The script resolves the bundle to `../offline` by default, installs strictly from the store with `--offline --frozen-lockfile`, builds, then starts the Web UI on http://127.0.0.1:3080. It sets `DSH_HOME` to `../state` so profiles and sessions stay beside the checkout instead of in `~/.dsh`, and sets `DSH_TELEMETRY_DISABLED=1`. An inherited `DSH_HOME` is ignored on purpose, because a session that already points at `~/.dsh` would reintroduce the dependency this bundle removes; use `DSH_RECOVERY_STATE` to choose another state directory. Arguments pass through to `dsh web`, for example `--patch ./recovery/providers.example.yml`. Set `DSH_RECOVERY_BUNDLE` to point at a bundle elsewhere.
+The script verifies `SHA256SUMS`, unpacks the pinned Node and pnpm, decompresses the tree, builds, and starts the Web UI on http://127.0.0.1:3080. It never contacts a registry, and it needs no `pnpm install`. Arguments pass through to `dsh web`, for example `--patch ./recovery/providers.example.yml`.
 
-`store` alone is not sufficient. pnpm 11 verifies the lockfile against supply-chain policies, which reads publish-time metadata from its cache directory; with only tarballs present that check fails with `ERR_PNPM_NO_OFFLINE_META` before any linking happens. `cache/` holds the metadata `pnpm install` needs offline, and both scripts pass `--cache-dir` for that reason.
+`DSH_RECOVERY_BUNDLE` selects another bundle; `DSH_RECOVERY_STATE` selects another state directory. `DSH_HOME` is always set to the state directory, ignoring an inherited value, because a session that already points at `~/.dsh` would reintroduce a dependency on the home directory that a restricted sandbox blocks.
 
-Manual equivalent:
+Parts, not one file: GitHub rejects any blob above 100 MiB, so the tree ships as six 90 MiB chunks concatenated at restore.
 
-```sh
-export PATH="$PWD/../offline/toolchain/node/bin:$PATH"
-../offline/toolchain/pnpm/pnpm install --offline --frozen-lockfile \
-  --store-dir "$PWD/../offline/store" --cache-dir "$PWD/../offline/cache"
-pnpm run build
-pnpm dsh web
-```
+## What the bundle leaves out
+
+The tree was installed with two workspace projects filtered out:
+
+| Project | Vendor binaries | Why it is safe |
+| --- | --- | --- |
+| `@deepseek-ai/dsh-subagent-codex` | `@openai/codex` 275 MB | Not mounted by the shipped Web or Desktop profiles; only `packages/bundle/base` tests reference it |
+| `@deepseek-ai/dsh-subagent-claude-code` | `@anthropic-ai/claude-agent-sdk` 191 MB | Same |
+
+That is 466 MB of the 2.3 GB tree, and it brings the compressed payload from 766 MB to 506 MB. The lockfile is untouched, so a networked machine can still install both with a plain `pnpm install`.
+
+Consequence: `tsc -p tsconfig.host.json` fails on those two projects because their dependencies are absent. The build's typecheck gate therefore reports a failure while the Web and CLI artifacts are written normally. `restore-offline.sh` continues past a failed build only when `apps/cli/lib` and `apps/web/dist` exist, and says so.
 
 ## Measured on this machine
 
-darwin-arm64, bundle beside the checkout, network not consulted during install:
+darwin-arm64, restoring from the committed parts with the working tree deleted:
 
 | Step | Result |
 | --- | --- |
-| `pnpm install --offline --frozen-lockfile` after deleting `node_modules` | exit 0 in 9.2 s, 2.3 GB tree |
-| `pnpm run build` | 10 of 11 gates passed in 140 s, every artifact produced |
+| checksum verification, toolchain and tree extraction | clean |
+| `pnpm run build` | 9 of 11 gates; the two failures are the sandboxed Swift animator and the typecheck of the two excluded projects |
 | `pnpm dsh web` | HTTP 200, page title `DSH Local Build` |
-| bundle size | 2.8 GB: 2.1 store, 244 MB cache, 452 MB toolchain |
-
-The gate that fails is `packages/experimental/cua-animations` (`build:native`): its SwiftPM step cannot write `~/Library/Caches/org.swift.swiftpm` under a restricted file sandbox. It builds the computer-use animation addon, which neither the CLI nor the Web UI loads. On an unconstrained machine it compiles normally.
+| payload | 580 MB: 483 MB tree, 97 MB toolchain |
 
 ## Model access must be reprovisioned
 
@@ -75,16 +78,17 @@ The CLI and Web path (`pnpm dsh web`) mounts neither remote config nor the deskt
 ## Limits
 
 - **Desktop packaging** (`pnpm package:desktop:*`) needs Electron binaries, installer tooling, and signing identities from the network. This branch does not cover it.
-- **Other platforms.** The bundle built here targets `darwin-arm64`. `recovery/offline-bundle.sh` detects the host platform and downloads the matching Node and pnpm; the pnpm store is platform-neutral except where a package ships native code. `native/system` compiles a host addon and needs a C toolchain (Xcode CLT on macOS, build-essential on Linux).
+- **Other platforms.** The bundle targets `darwin-arm64`; the tree contains only that platform's native binaries. `recovery/offline-bundle.sh` detects the host platform when rebuilding. `native/system` compiles a host addon and needs a C toolchain (Xcode CLT on macOS, build-essential on Linux).
 - **Model weights.** No model is contained in this repository.
-- **macOS build aid.** The computer-use animator compiles Swift; if SwiftPM cannot write its caches the gate fails the whole `pnpm run build`. The Web and CLI artifacts are already complete at that point, so a failed exit there is not a blocker for `pnpm dsh web`.
 
-## Regenerate the bundle
+## Rebuild the bundle
 
 On a machine with network access:
 
 ```sh
-./recovery/offline-bundle.sh ~/dsh-offline
+./recovery/offline-bundle.sh
 ```
 
-The script fetches the store from the committed lockfile, runs one online install to warm the metadata cache, downloads the pinned Node and pnpm for the detected platform, verifies the Node tarball against nodejs.org `SHASUMS256.txt`, then writes `SHA256SUMS`.
+The script installs with the two excludes, tars the tree into 90 MiB parts, downloads the pinned Node and pnpm, verifies the Node tarball against nodejs.org `SHASUMS256.txt`, and rewrites `SHA256SUMS`.
+
+Git history cost: each rebuild adds another ~580 MB, because Git cannot delta-compress these archives usefully. Refresh the bundle only when the lockfile actually changes.

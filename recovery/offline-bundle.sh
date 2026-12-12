@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Build a self-contained offline bundle: a pnpm store holding every dependency in
-# the committed lockfile, the registry metadata the lockfile supply-chain policy
-# check reads, and the pinned Node and pnpm for this platform.
+# Rebuild the committed offline bundle: install the dependency tree with the
+# Codex and Claude Code subagent projects excluded, split it into 90 MiB parts,
+# download the pinned Node and pnpm, and rewrite the checksums.
 #
-#   ./recovery/offline-bundle.sh ~/dsh-offline
+#   ./recovery/offline-bundle.sh
 #
-# The output directory is meant to sit beside the repository checkout:
-#   <folder>/deepseek   <folder>/offline
+# Requires network access. The repository checkout must have no node_modules
+# from a different platform.
 set -euo pipefail
 
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
-out=${1:-"$repo/../offline"}
+bundle=${1:-"$repo/recovery/bundle"}
+toolchain="$repo/recovery/.toolchain"
 node_version=${DSH_RECOVERY_NODE:-24.24.0}
 
 case "$(uname -s)-$(uname -m)" in
@@ -34,44 +35,47 @@ sha256() {
 
 pnpm_version=$(node -p "require('${repo}/package.json').packageManager.replace(/^pnpm@/, '')")
 
-mkdir -p "$out/toolchain"
-cd "$out/toolchain"
+mkdir -p "$bundle" "$toolchain"
 
 printf 'fetching Node %s (%s)\n' "$node_version" "$platform"
-curl -sSLO "https://nodejs.org/dist/v${node_version}/node-v${node_version}-${platform}.tar.gz"
-curl -sSLO "https://nodejs.org/dist/v${node_version}/SHASUMS256.txt"
-grep "node-v${node_version}-${platform}.tar.gz" SHASUMS256.txt | sha256
-rm -f SHASUMS256.txt
+curl -sSLO --output-dir "$bundle" \
+  "https://nodejs.org/dist/v${node_version}/node-v${node_version}-${platform}.tar.gz"
+curl -sSLO --output-dir "$bundle" \
+  "https://nodejs.org/dist/v${node_version}/SHASUMS256.txt"
+(cd "$bundle" && grep "node-v${node_version}-${platform}.tar.gz" SHASUMS256.txt | sha256)
+rm -f "$bundle/SHASUMS256.txt"
 
 printf 'fetching pnpm %s (%s)\n' "$pnpm_version" "$platform"
-curl -fsSL -o "pnpm-${platform}.tar.gz" \
+curl -fsSL -o "$bundle/pnpm-${platform}.tar.gz" \
   "https://github.com/pnpm/pnpm/releases/download/v${pnpm_version}/pnpm-${platform}.tar.gz"
 
-rm -rf node pnpm
-tar xzf "node-v${node_version}-${platform}.tar.gz"
-mv "node-v${node_version}-${platform}" node
-mkdir -p pnpm
-tar xzf "pnpm-${platform}.tar.gz" -C pnpm
+rm -rf "$toolchain/node" "$toolchain/pnpm"
+tar xzf "$bundle/node-v${node_version}-${platform}.tar.gz" -C "$toolchain"
+mv "$toolchain/node-v${node_version}-${platform}" "$toolchain/node"
+mkdir -p "$toolchain/pnpm"
+tar xzf "$bundle/pnpm-${platform}.tar.gz" -C "$toolchain/pnpm"
 
-printf 'fetching dependency store from the lockfile\n'
+export PATH="$toolchain/node/bin:$PATH"
+export CI=true
+
+printf 'installing the dependency tree without the two subagent bridges\n'
 cd "$repo"
-PATH="$out/toolchain/node/bin:$PATH" \
-  "$out/toolchain/pnpm/pnpm" fetch --store-dir "$out/store"
+rm -rf node_modules
+"$toolchain/pnpm/pnpm" install --frozen-lockfile \
+  --filter "!@deepseek-ai/dsh-subagent-codex" \
+  --filter "!@deepseek-ai/dsh-subagent-claude-code"
 
-# A plain fetch carries tarballs only. The lockfile supply-chain policy check
-# also reads publish-time metadata, so a real install warms the metadata cache
-# the offline restore depends on. This step needs network access.
-printf 'warming registry metadata cache\n'
-PATH="$out/toolchain/node/bin:$PATH" \
-  "$out/toolchain/pnpm/pnpm" install --frozen-lockfile \
-  --store-dir "$out/store" --cache-dir "$out/cache"
+printf 'splitting the tree into 90 MiB parts\n'
+rm -f "$bundle"/tree.tar.gz.part-*
+tar -czf - node_modules | split -b 90m - "$bundle/tree.tar.gz.part-"
 
-cd "$out"
+cd "$bundle"
+rm -f SHA256SUMS
 if command -v sha256sum >/dev/null 2>&1; then
-  sha256sum toolchain/*.tar.gz > SHA256SUMS
+  sha256sum tree.tar.gz.part-* *.tar.gz > SHA256SUMS
 else
-  shasum -a 256 toolchain/*.tar.gz > SHA256SUMS
+  shasum -a 256 tree.tar.gz.part-* *.tar.gz > SHA256SUMS
 fi
 
-printf 'bundle ready: %s\n' "$out"
-du -sh "$out/store" "$out/cache" "$out/toolchain"
+printf 'bundle ready\n'
+du -sh "$bundle"
